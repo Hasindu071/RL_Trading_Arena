@@ -86,31 +86,45 @@ def _pin_agent_randomness(seed: int = AGENT_RNG_SEED) -> None:
     np.random.default_rng = _default_rng
 
 
-def run_bandit_eval(agent_class, agent_kwargs=None) -> dict:
+def run_bandit_eval(agent_class, agent_kwargs=None, log_curves=False) -> dict:
     _pin_agent_randomness()
     agent_kwargs = agent_kwargs or {}
     from bandit_env import STRATEGIES
 
     per_seed_rewards = []
+    all_cumulative_curves = []  # For learning curve: each row is one seed's cumulative rewards
+    
     for seed in BANDIT_EVAL_SEEDS:
         agent = agent_class(n_arms=len(STRATEGIES), **agent_kwargs)
         env = TradingBanditEnv(total_pulls=BANDIT_N_PULLS)
         env.reset(seed=seed)
         cumulative_reward = 0.0
+        cumulative_rewards = []  # Track cumulative reward after each pull
+        
         for _ in range(BANDIT_N_PULLS):
             arm = agent.select_arm()
             reward = env.pull(arm)
             agent.update(arm, reward)
             cumulative_reward += reward
+            cumulative_rewards.append(cumulative_reward)
+        
         per_seed_rewards.append(cumulative_reward)
+        all_cumulative_curves.append(cumulative_rewards)
 
     mean_reward = float(np.mean(per_seed_rewards))
-    return {
+    
+    result = {
         "phase": "bandit",
         "per_seed_rewards": per_seed_rewards,
         "cumulative_reward": mean_reward,
         "score": mean_reward,
     }
+    
+    # If requested, also return the learning curves for plotting
+    if log_curves:
+        result["all_cumulative_curves"] = all_cumulative_curves
+    
+    return result
 
 
 def _max_drawdown(portfolio_values) -> float:
@@ -120,23 +134,30 @@ def _max_drawdown(portfolio_values) -> float:
     return float(drawdowns.max())
 
 
-def run_mdp_eval(agent_class, agent_kwargs=None) -> dict:
+def run_mdp_eval(agent_class, agent_kwargs=None, log_curves=False) -> dict:
     _pin_agent_randomness()
     agent_kwargs = agent_kwargs or {}
     env = TradingEnv(episode_length=MDP_EPISODE_LENGTH)
     agent = agent_class(TradingEnv.N_STATES, TradingEnv.N_ACTIONS, **agent_kwargs)
 
     # ---- 1. training on fixed seeds ----
+    episode_rewards = []  # Track total reward per training episode
+    
     for ep in range(MDP_N_TRAIN_EPISODES):
         seed = MDP_TRAIN_SEED_START + ep
         state = env.reset(seed=seed)
         agent.start_episode()
         done = False
+        episode_reward = 0.0
+        
         while not done:
             action = agent.act(state)
             next_state, reward, done, info = env.step(action)
             agent.update(state, action, reward, next_state, done)
+            episode_reward += reward
             state = next_state
+        
+        episode_rewards.append(episode_reward)
 
     # ---- 2. freeze exploration, evaluate on held-out seeds ----
     agent.set_eval_mode(True)
@@ -158,12 +179,18 @@ def run_mdp_eval(agent_class, agent_kwargs=None) -> dict:
     mean_drawdown = float(np.mean(max_drawdowns))
     score = mean_return - DRAWDOWN_PENALTY_LAMBDA * mean_drawdown
 
-    return {
+    result = {
         "phase": "mdp",
         "mean_return": mean_return,
         "mean_max_drawdown": mean_drawdown,
         "score": score,
     }
+    
+    # If requested, also return the training episode rewards for plotting
+    if log_curves:
+        result["episode_rewards"] = episode_rewards
+    
+    return result
 
 
 if __name__ == "__main__":
